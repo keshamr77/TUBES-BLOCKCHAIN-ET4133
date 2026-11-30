@@ -12,11 +12,20 @@ import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 ///      Serah-terima memakai dua langkah: pemegang memulai, penerima mengonfirmasi
 ///      dengan mengirim ulang hash berkas. Jika hash berbeda, ketidakcocokan dicatat
 ///      permanen di rantai (bukan di-revert) dan serah-terima dibatalkan.
+///      Akses berlapis dua: peran per instansi (Penyidik, Gudang Bukti, Lab Forensik, Jaksa,
+///      Pengadilan) dan keanggotaan per perkara. Bukti hanya bisa berpindah di antara anggota
+///      perkaranya, dan hanya Jaksa/Pengadilan yang boleh menutup bukti.
 contract SaksiRegistry is AccessControl, Pausable {
-    /// @notice Peran penyidik: boleh mendaftarkan bukti baru.
+    /// @notice Peran penyidik: boleh mendaftarkan bukti baru dan menambah anggota perkaranya.
     bytes32 public constant INVESTIGATOR_ROLE = keccak256("INVESTIGATOR_ROLE");
-    /// @notice Peran kustodian: boleh menerima, menyimpan, dan menyerahkan bukti.
+    /// @notice Peran Gudang Bukti (nama tetap CUSTODIAN_ROLE agar ABI lama tidak berubah).
     bytes32 public constant CUSTODIAN_ROLE = keccak256("CUSTODIAN_ROLE");
+    /// @notice Peran Lab Forensik.
+    bytes32 public constant FORENSIC_ROLE = keccak256("FORENSIC_ROLE");
+    /// @notice Peran Jaksa: boleh menutup bukti yang dipegangnya.
+    bytes32 public constant PROSECUTOR_ROLE = keccak256("PROSECUTOR_ROLE");
+    /// @notice Peran Pengadilan: boleh menutup bukti yang dipegangnya.
+    bytes32 public constant COURT_ROLE = keccak256("COURT_ROLE");
 
     /// @notice Panjang maksimal catatan serah-terima (byte).
     uint256 public constant MAX_TEXT_LENGTH = 256;
@@ -35,7 +44,9 @@ contract SaksiRegistry is AccessControl, Pausable {
         TransferRejected,
         TransferCancelled,
         Closed,
-        DiscrepancyRecorded
+        DiscrepancyRecorded,
+        /// Admin memindahkan kustodi secara paksa (pemulihan); ditambahkan di akhir agar nilai lama tetap.
+        CustodyReassigned
     }
 
     struct Evidence {
@@ -66,6 +77,15 @@ contract SaksiRegistry is AccessControl, Pausable {
     /// @notice Id bukti untuk setiap hash berkas (0 jika belum terdaftar).
     mapping(bytes32 fileHash => uint256 id) public evidenceIdByHash;
 
+    /// @notice True jika akun ditugaskan pada perkara tersebut.
+    mapping(bytes32 caseRef => mapping(address account => bool)) public isCaseMember;
+    /// @notice Jumlah anggota perkara (0 berarti perkara belum pernah dipakai).
+    mapping(bytes32 caseRef => uint256) public caseMemberCount;
+    /// @notice Jumlah bukti perkara yang belum ditutup dan sedang dipegang akun, ditambah
+    ///         jumlah serah-terima perkara itu yang menunggu konfirmasi akun. Anggota dengan
+    ///         nilai di atas nol tidak bisa dicabut dari perkara.
+    mapping(bytes32 caseRef => mapping(address account => uint256)) public activeCustodyCount;
+
     mapping(uint256 id => Evidence) private _evidence;
     mapping(uint256 id => CustodyRecord[]) private _history;
 
@@ -79,6 +99,10 @@ contract SaksiRegistry is AccessControl, Pausable {
     event EvidenceClosed(uint256 indexed id, address indexed by, string note);
     /// @notice Penerima menyerahkan berkas yang hash-nya berbeda dari yang terdaftar.
     event DiscrepancyRecorded(uint256 indexed id, address indexed by, bytes32 expected, bytes32 provided);
+    event CaseMemberAssigned(bytes32 indexed caseRef, address indexed account, address indexed by);
+    event CaseMemberUnassigned(bytes32 indexed caseRef, address indexed account, address indexed by);
+    /// @notice Admin memindahkan kustodi dari `from` ke `to` (pemulihan bukti yang macet).
+    event CustodyReassigned(uint256 indexed id, address indexed from, address indexed to, address by, string reason);
 
     error EvidenceNotFound(uint256 id);
     error NotPersonnel(address account);
@@ -89,6 +113,11 @@ contract SaksiRegistry is AccessControl, Pausable {
     error DuplicateEvidence(bytes32 fileHash, uint256 existingId);
     error EmptyField();
     error FieldTooLong(uint256 length, uint256 max);
+    error NotAuthorizedToClose(address caller);
+    error NotAuthorizedToAssign(address caller);
+    error NotCaseMember(bytes32 caseRef, address account);
+    error AlreadyCaseMember(bytes32 caseRef, address account);
+    error CaseMemberHasCustody(bytes32 caseRef, address account);
 
     /// @param admin Alamat yang menerima peran admin.
     constructor(address admin) {
@@ -110,11 +139,73 @@ contract SaksiRegistry is AccessControl, Pausable {
         _unpause();
     }
 
+    /// @notice Mencabut anggota dari perkara. Ditolak jika akun masih memegang bukti perkara
+    ///         itu yang belum ditutup atau sedang menjadi calon penerima serah-terima perkara itu.
+    function unassignFromCase(bytes32 caseRef, address account) external onlyRole(DEFAULT_ADMIN_ROLE) whenNotPaused {
+        _requireCaseMember(caseRef, account);
+        if (activeCustodyCount[caseRef][account] != 0) revert CaseMemberHasCustody(caseRef, account);
+
+        // CaseMemberUnassigned dipancarkan di bawah; lint ini tidak mengenali event tersebut.
+        // forge-lint: disable-next-line(missing-events-access-control)
+        isCaseMember[caseRef][account] = false;
+        --caseMemberCount[caseRef];
+        emit CaseMemberUnassigned(caseRef, account, msg.sender);
+    }
+
+    /// @notice Pemulihan kustodi: Admin memindahkan bukti ke anggota perkara lain, misalnya
+    ///         karena pemegang dimutasi atau perannya dicabut. Serah-terima yang tertunda dibatalkan.
+    /// @param reason Alasan pemulihan (wajib), dicatat permanen di riwayat.
+    function reassignCustody(uint256 id, address to, string calldata reason)
+        external
+        onlyRole(DEFAULT_ADMIN_ROLE)
+        whenNotPaused
+    {
+        Evidence storage e = _requireExists(id);
+        Status status = e.status;
+        if (status != Status.Stored && status != Status.InTransfer) revert InvalidStatus(id, status);
+        address from = e.holder;
+        if (to == from || !isPersonnel(to)) revert InvalidRecipient(to);
+        bytes32 caseRef = e.caseRef;
+        _requireCaseMember(caseRef, to);
+        if (bytes(reason).length == 0) revert EmptyField();
+        _checkLength(bytes(reason).length, MAX_TEXT_LENGTH);
+
+        if (status == Status.InTransfer) {
+            --activeCustodyCount[caseRef][e.pendingRecipient];
+            e.pendingRecipient = address(0);
+            e.status = Status.Stored;
+        }
+        --activeCustodyCount[caseRef][from];
+        ++activeCustodyCount[caseRef][to];
+        e.holder = to;
+        _record(id, Action.CustodyReassigned, from, reason);
+        emit CustodyReassigned(id, from, to, msg.sender, reason);
+    }
+
+    // ---------------------------------------------------------------------
+    // Penugasan perkara
+    // ---------------------------------------------------------------------
+
+    /// @notice Menugaskan personel ke perkara. Boleh dipanggil Admin, atau Penyidik yang
+    ///         sudah menjadi anggota perkara tersebut.
+    function assignToCase(bytes32 caseRef, address account) external whenNotPaused {
+        if (caseRef == bytes32(0)) revert EmptyField();
+        if (!hasRole(DEFAULT_ADMIN_ROLE, msg.sender)) {
+            if (!hasRole(INVESTIGATOR_ROLE, msg.sender)) revert NotAuthorizedToAssign(msg.sender);
+            _requireCaseMember(caseRef, msg.sender);
+        }
+        if (!isPersonnel(account)) revert NotPersonnel(account);
+        if (isCaseMember[caseRef][account]) revert AlreadyCaseMember(caseRef, account);
+        _addCaseMember(caseRef, account);
+    }
+
     // ---------------------------------------------------------------------
     // Alur bukti
     // ---------------------------------------------------------------------
 
     /// @notice Mendaftarkan bukti baru. Pemanggil menjadi pemegang pertama.
+    /// @dev Jika perkara belum punya anggota, pendaftar otomatis menjadi anggota pertama.
+    ///      Jika sudah ada anggota, pendaftar harus termasuk anggota perkara.
     /// @param caseRef keccak256 nomor perkara yang dinormalisasi (dihitung di luar rantai).
     /// @param metadataHash keccak256 deskripsi bukti, atau bytes32(0) jika tanpa deskripsi.
     /// @param fileHash Hash SHA-256 berkas bukti.
@@ -128,7 +219,10 @@ contract SaksiRegistry is AccessControl, Pausable {
         if (fileHash == bytes32(0) || caseRef == bytes32(0)) revert EmptyField();
         uint256 existing = evidenceIdByHash[fileHash];
         if (existing != 0) revert DuplicateEvidence(fileHash, existing);
+        if (caseMemberCount[caseRef] == 0) _addCaseMember(caseRef, msg.sender);
+        else _requireCaseMember(caseRef, msg.sender);
 
+        ++activeCustodyCount[caseRef][msg.sender];
         id = ++evidenceCount;
         evidenceIdByHash[fileHash] = id;
         _evidence[id] = Evidence({
@@ -147,13 +241,15 @@ contract SaksiRegistry is AccessControl, Pausable {
         emit EvidenceRegistered(id, msg.sender, caseRef, fileHash, metadataHash);
     }
 
-    /// @notice Pemegang memulai serah-terima ke personel lain.
+    /// @notice Pemegang memulai serah-terima ke personel lain yang menjadi anggota perkara.
     function initiateTransfer(uint256 id, address to, string calldata note) external whenNotPaused {
         Evidence storage e = _requireStatus(id, Status.Stored);
         _requireHolder(e, id);
         if (to == msg.sender || !isPersonnel(to)) revert InvalidRecipient(to);
+        _requireCaseMember(e.caseRef, to);
         _checkLength(bytes(note).length, MAX_TEXT_LENGTH);
 
+        ++activeCustodyCount[e.caseRef][to];
         e.pendingRecipient = to;
         e.status = Status.InTransfer;
         _record(id, Action.TransferInitiated, to, note);
@@ -176,12 +272,15 @@ contract SaksiRegistry is AccessControl, Pausable {
 
         bytes32 expected = e.fileHash;
         if (fileHash != expected) {
+            --activeCustodyCount[e.caseRef][msg.sender];
             ++e.discrepancyCount;
             _record(id, Action.DiscrepancyRecorded, from, Strings.toHexString(uint256(fileHash), 32));
             emit DiscrepancyRecorded(id, msg.sender, expected, fileHash);
             return false;
         }
 
+        // Hitungan penerima tetap (dari calon penerima menjadi pemegang); hitungan pengirim berkurang.
+        --activeCustodyCount[e.caseRef][from];
         e.holder = msg.sender;
         _record(id, Action.TransferAccepted, from, "");
         emit TransferAccepted(id, from, msg.sender);
@@ -195,6 +294,7 @@ contract SaksiRegistry is AccessControl, Pausable {
         _checkLength(bytes(note).length, MAX_TEXT_LENGTH);
 
         address from = e.holder;
+        --activeCustodyCount[e.caseRef][msg.sender];
         e.pendingRecipient = address(0);
         e.status = Status.Stored;
         _record(id, Action.TransferRejected, from, note);
@@ -207,18 +307,24 @@ contract SaksiRegistry is AccessControl, Pausable {
         _requireHolder(e, id);
 
         address to = e.pendingRecipient;
+        --activeCustodyCount[e.caseRef][to];
         e.pendingRecipient = address(0);
         e.status = Status.Stored;
         _record(id, Action.TransferCancelled, to, "");
         emit TransferCancelled(id, msg.sender, to);
     }
 
-    /// @notice Pemegang menutup bukti (misalnya perkara selesai). Status ini final.
+    /// @notice Pemegang yang berperan Jaksa atau Pengadilan menutup bukti setelah putusan
+    ///         (misalnya eksekusi barang bukti). Status ini final.
     function closeEvidence(uint256 id, string calldata note) external whenNotPaused {
         Evidence storage e = _requireStatus(id, Status.Stored);
         _requireHolder(e, id);
+        if (!hasRole(PROSECUTOR_ROLE, msg.sender) && !hasRole(COURT_ROLE, msg.sender)) {
+            revert NotAuthorizedToClose(msg.sender);
+        }
         _checkLength(bytes(note).length, MAX_TEXT_LENGTH);
 
+        --activeCustodyCount[e.caseRef][msg.sender];
         e.status = Status.Closed;
         _record(id, Action.Closed, address(0), note);
         emit EvidenceClosed(id, msg.sender, note);
@@ -250,9 +356,11 @@ contract SaksiRegistry is AccessControl, Pausable {
         return _requireExists(id).fileHash == fileHash;
     }
 
-    /// @notice True jika akun adalah penyidik atau kustodian.
+    /// @notice True jika akun memegang salah satu peran instansi (Penyidik, Gudang Bukti,
+    ///         Lab Forensik, Jaksa, Pengadilan).
     function isPersonnel(address account) public view returns (bool) {
-        return hasRole(INVESTIGATOR_ROLE, account) || hasRole(CUSTODIAN_ROLE, account);
+        return hasRole(INVESTIGATOR_ROLE, account) || hasRole(CUSTODIAN_ROLE, account)
+            || hasRole(FORENSIC_ROLE, account) || hasRole(PROSECUTOR_ROLE, account) || hasRole(COURT_ROLE, account);
     }
 
     // ---------------------------------------------------------------------
@@ -274,9 +382,24 @@ contract SaksiRegistry is AccessControl, Pausable {
         if (!isPersonnel(msg.sender)) revert NotPersonnel(msg.sender);
     }
 
+    /// @dev Penerima juga harus masih anggota perkara. Dalam alur normal ini selalu benar
+    ///      (unassignFromCase menolak calon penerima), jadi pemeriksaan ini adalah lapisan pengaman.
     function _requirePendingRecipient(Evidence storage e, uint256 id) private view {
         if (e.pendingRecipient != msg.sender) revert NotPendingRecipient(id, msg.sender);
         if (!isPersonnel(msg.sender)) revert NotPersonnel(msg.sender);
+        _requireCaseMember(e.caseRef, msg.sender);
+    }
+
+    function _requireCaseMember(bytes32 caseRef, address account) private view {
+        if (!isCaseMember[caseRef][account]) revert NotCaseMember(caseRef, account);
+    }
+
+    function _addCaseMember(bytes32 caseRef, address account) private {
+        // CaseMemberAssigned dipancarkan di bawah; lint ini tidak mengenali event tersebut.
+        // forge-lint: disable-next-line(missing-events-access-control)
+        isCaseMember[caseRef][account] = true;
+        ++caseMemberCount[caseRef];
+        emit CaseMemberAssigned(caseRef, account, msg.sender);
     }
 
     function _checkLength(uint256 length, uint256 max) private pure {

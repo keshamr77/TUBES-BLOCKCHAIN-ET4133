@@ -533,11 +533,65 @@ code { font-family: var(--mono); font-size: 12px; color: var(--gold-hover); }
 .timeline li.discrepancy > div:first-child strong:first-child { color: var(--err); }
 .timeline .note-hash { margin-top: 4px; padding: 6px 10px; border-left: 2px solid var(--err); background: var(--err-bg); font-size: 13px; overflow-wrap: anywhere; }
 
+/* Pemulihan kustodi oleh Admin: warna emas-oranye, beda dari serah-terima biasa dan ketidakcocokan */
+.timeline li.reassigned::before { border-color: var(--warn); background: var(--warn-bg); }
+.timeline li.reassigned:last-child::before { background: var(--warn); }
+.timeline li.reassigned > div:first-child strong:first-child { color: var(--warn); }
+.timeline .note-reassign { margin-top: 4px; padding: 6px 10px; border-left: 2px solid var(--warn); background: var(--warn-bg); font-size: 13px; overflow-wrap: anywhere; }
+.timeline .tag-admin { margin-left: 6px; vertical-align: 1px; }
+.timeline .where { color: var(--muted); font-size: 11px; font-family: var(--mono); overflow-wrap: anywhere; }
+
+/* Anggota perkara di detail bukti */
+.members { margin-bottom: 12px; }
+.members-title { margin: 0; font-size: 13px; font-weight: 500; }
+.members .hint { margin: 4px 0 8px; }
+.member-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.member-list li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; overflow-wrap: anywhere; }
+.member-add select {
+  flex: 1 1 180px;
+  min-width: 0;
+  padding: 7px 10px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font: inherit;
+  font-size: 13px;
+}
+.member-hint { margin: 6px 0 0; }
+
 /* Panel Admin */
 .system-status { margin: 12px 0; }
 .admin-result { margin: 12px 0 0; padding: 8px 10px; font-size: 13px; overflow-wrap: anywhere; background: var(--panel-2); }
 .admin-result.ok { color: var(--ok); }
 .admin-result.err { color: var(--err); background: var(--err-bg); }
+.admin-result.public-note { color: var(--warn); background: var(--warn-bg); border-left: 2px solid var(--warn); }
+.admin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+.admin-block { padding: 14px; border: 1px dashed var(--line); min-width: 0; align-content: start; }
+.admin-block h4 { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--gold-hover); }
+.admin-block .hint { margin: 0 0 6px; }
+
+/* Laporan siap cetak: tersembunyi di layar, satu-satunya yang tampil saat mencetak */
+.print-area { display: none; }
+@media print {
+  @page { margin: 16mm; }
+  body { background: #fff !important; color: #000 !important; }
+  body > *:not(.print-area) { display: none !important; }
+  .print-area { display: block !important; font-family: Georgia, "Times New Roman", serif; font-size: 11pt; color: #000; }
+  .print-area h1 { font-size: 18pt; margin: 0 0 4pt; }
+  .print-area .sub { margin: 0 0 12pt; font-size: 9pt; color: #333; }
+  .print-area dl { display: grid; grid-template-columns: max-content 1fr; gap: 3pt 12pt; margin: 0 0 14pt; }
+  .print-area dt { font-weight: bold; }
+  .print-area dd { margin: 0; overflow-wrap: anywhere; }
+  .print-area code { font-family: "Courier New", monospace; font-size: 9pt; color: #000; }
+  .print-area table { width: 100%; border-collapse: collapse; font-size: 9pt; }
+  .print-area th, .print-area td { border: 1px solid #555; padding: 4pt 5pt; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  .print-area th { background: #eee; }
+  .print-area td:nth-child(1), .print-area td:nth-child(2) { white-space: nowrap; overflow-wrap: normal; }
+  .print-area tr { break-inside: avoid; }
+  .print-area tr.discrepancy td { background: #fde4e1; }
+  .print-area tr.reassigned td { background: #fdf1d8; }
+  .print-area .foot { margin-top: 14pt; font-size: 8pt; color: #333; }
+}
 
 /* Log */
 .log { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 340px; overflow-y: auto; font-size: 13px; }
@@ -582,6 +636,7 @@ dialog .hint strong { color: var(--text); }
 
 @media (max-width: 760px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
+  .admin-grid { grid-template-columns: minmax(0, 1fr); }
   .mainnav { position: static; }
   html { scroll-padding-top: 12px; }
   .nav-tools { width: 100%; justify-content: space-between; }
