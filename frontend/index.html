@@ -96,7 +96,7 @@
       <article class="feature">
         <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="17" cy="16" r="6"/><path d="M6 38c0-7 5-12 11-12s11 5 11 12"/><circle cx="34" cy="26" r="5"/><path d="M34 31v11M34 36h5M34 40h4"/></svg>
         <h2>Akses Berperan</h2>
-        <p>Admin, Penyidik, dan Kustodian. Hak setiap peran ditegakkan langsung oleh smart contract.</p>
+        <p>Penyidik, Gudang Bukti, Lab Forensik, Jaksa, dan Pengadilan, ditambah penugasan per perkara. Hak setiap pihak ditegakkan langsung oleh smart contract.</p>
       </article>
       <article class="feature">
         <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="5"/><circle cx="36" cy="12" r="5"/><circle cx="12" cy="36" r="5"/><circle cx="36" cy="36" r="5"/><path d="M17 12h14M12 17v14M36 17v14M17 36h14M16 16l16 16M32 16 16 32"/></svg>
@@ -114,7 +114,7 @@
       <div class="section-head">
         <p class="eyebrow">Area Aplikasi</p>
         <h2 class="section-title">Simulasi Serah-Terima</h2>
-        <p class="section-sub">Pilih peran, daftarkan bukti, lalu serahkan dari satu personel ke personel lain. Semua aksi dikirim sebagai transaksi ke smart contract.</p>
+        <p class="section-sub">Pilih peran, daftarkan bukti, tambahkan pihak lain ke perkara, lalu serahkan bukti Penyidik → Gudang Bukti → Lab Forensik → Jaksa. Semua aksi dikirim sebagai transaksi ke smart contract.</p>
       </div>
 
       <div class="grid">
@@ -129,6 +129,7 @@
           <p class="step">Langkah 2</p>
           <h3 id="daftarkan-title">Daftarkan bukti baru</h3>
           <p class="hint">Hanya <strong>Penyidik</strong> yang boleh mendaftarkan. Coba dengan peran lain untuk melihat penolakan.</p>
+          <p class="hint">Pendaftar pertama sebuah perkara otomatis menjadi <strong>anggota perkara</strong>. Bukti hanya bisa diserahkan ke anggota perkara yang sama.</p>
           <p class="hint">Nomor perkara dan deskripsi <strong>tidak dikirim</strong> ke blockchain. Yang dicatat hanya hash keccak256-nya; teks aslinya disimpan lokal di browser ini.</p>
           <form id="register-form" class="form">
             <label>Nomor perkara
@@ -179,11 +180,24 @@
               <p class="step">Jejak Audit</p>
               <h3 id="detail-title">Riwayat bukti <span id="detail-id"></span></h3>
             </div>
-            <button type="button" id="detail-close" class="btn btn-small">Tutup</button>
+            <div class="row">
+              <button type="button" id="print-report" class="btn btn-small">Cetak laporan kustodi</button>
+              <button type="button" id="detail-close" class="btn btn-small">Tutup</button>
+            </div>
           </div>
           <div class="detail-layout">
             <div>
               <dl id="detail-info" class="detail-info"></dl>
+              <div class="verify members">
+                <p class="members-title">Anggota perkara</p>
+                <p class="hint">Dibaca dari event <code>CaseMemberAssigned</code>/<code>CaseMemberUnassigned</code> lalu dicek ulang ke kontrak.</p>
+                <ul id="member-list" class="member-list"><li class="hint">memuat…</li></ul>
+                <form id="member-add" class="case-check-row member-add" hidden>
+                  <select id="member-add-select" aria-label="Personel yang ditambahkan ke perkara"></select>
+                  <button type="submit" class="btn btn-small btn-primary">Tambah ke perkara</button>
+                </form>
+                <p id="member-add-hint" class="hint member-hint"></p>
+              </div>
               <div class="verify">
                 <label>Periksa keutuhan berkas
                   <input id="verify-file" type="file">
@@ -204,19 +218,74 @@
           </div>
         </section>
 
-        <section id="admin" class="card" aria-labelledby="admin-title">
+        <section id="admin" class="card wide" aria-labelledby="admin-title">
           <p class="step">Panel Admin</p>
-          <h3 id="admin-title">Jeda darurat</h3>
-          <p class="hint">Hanya <strong>Admin</strong> yang boleh menjeda sistem. Saat dijeda, semua perubahan data ditolak.</p>
-          <p class="system-status">Status sistem: <span id="system-status" class="badge">memuat…</span></p>
-          <div class="row">
-            <button type="button" id="pause" class="btn">Jeda sistem</button>
-            <button type="button" id="unpause" class="btn">Lanjutkan sistem</button>
-          </div>
+          <h3 id="admin-title">Administrasi sistem</h3>
+          <p class="hint">Semua aksi di panel ini hanya berhasil jika peran aktif adalah <strong>Admin</strong>. Coba dengan peran lain untuk melihat penolakan.</p>
+          <p id="admin-public-note" class="admin-result public-note" hidden>
+            Mode publik: kunci Admin tidak dimuat di halaman ini, jadi tombol Admin dinonaktifkan.
+            Aksi Admin hanya lewat skrip <code>scripts/admin.sh</code> oleh pengelola deployment.
+          </p>
           <p id="admin-result" class="admin-result" role="status" hidden></p>
+          <div class="admin-grid">
+            <div class="admin-block">
+              <h4>Jeda darurat</h4>
+              <p class="hint">Saat dijeda, semua perubahan data ditolak.</p>
+              <p class="system-status">Status sistem: <span id="system-status" class="badge">memuat…</span></p>
+              <div class="row">
+                <button type="button" id="pause" class="btn admin-btn">Jeda sistem</button>
+                <button type="button" id="unpause" class="btn admin-btn">Lanjutkan sistem</button>
+              </div>
+            </div>
+
+            <form id="role-form" class="admin-block form">
+              <h4>Peran instansi</h4>
+              <label>Akun
+                <select name="account" class="account-select"></select>
+              </label>
+              <label>Peran
+                <select name="roleName" id="role-form-role"></select>
+              </label>
+              <p id="role-form-current" class="hint"></p>
+              <div class="row">
+                <button type="submit" value="grant" class="btn admin-btn btn-primary">Beri peran</button>
+                <button type="submit" value="revoke" class="btn admin-btn btn-danger">Cabut peran</button>
+              </div>
+            </form>
+
+            <form id="case-form" class="admin-block form">
+              <h4>Anggota perkara</h4>
+              <label>Nomor perkara
+                <input name="caseNumber" maxlength="64" placeholder="LP/123/XI/2026" autocomplete="off" required>
+              </label>
+              <div class="hash-line">Ref. perkara (keccak256): <code id="case-form-ref">–</code></div>
+              <label>Akun
+                <select name="account" class="account-select"></select>
+              </label>
+              <div class="row">
+                <button type="submit" value="assign" class="btn admin-btn btn-primary">Tambah anggota</button>
+                <button type="submit" value="unassign" class="btn admin-btn btn-danger">Cabut anggota</button>
+              </div>
+            </form>
+
+            <form id="reassign-form" class="admin-block form">
+              <h4>Pulihkan kustodi</h4>
+              <p class="hint">Pindahkan bukti yang macet (misalnya pemegangnya dimutasi) ke anggota perkara lain. Serah-terima tertunda dibatalkan.</p>
+              <label>Bukti
+                <select name="evidenceId" id="reassign-id"></select>
+              </label>
+              <label>Pemegang baru
+                <select name="to" class="account-select"></select>
+              </label>
+              <label>Alasan (wajib)
+                <input name="reason" maxlength="256" placeholder="Penyidik dimutasi; surat perintah no. ..." required>
+              </label>
+              <button type="submit" class="btn admin-btn btn-primary">Pulihkan kustodi</button>
+            </form>
+          </div>
         </section>
 
-        <section id="log-panel" class="card" aria-labelledby="log-title">
+        <section id="log-panel" class="card wide" aria-labelledby="log-title">
           <p class="step">Aktivitas</p>
           <h3 id="log-title">Log transaksi</h3>
           <ul id="log" class="log" aria-live="polite"></ul>
@@ -231,6 +300,9 @@
       <p>Proyek kuliah: simulasi lokal pencatatan serah-terima bukti digital. Akun di halaman ini memakai kunci uji publik dan tidak boleh dipakai di jaringan sungguhan.</p>
     </div>
   </footer>
+
+  <!-- Diisi saat "Cetak laporan kustodi"; hanya tampil saat mencetak -->
+  <article id="print-area" class="print-area" aria-hidden="true"></article>
 
   <dialog id="action-dialog">
     <form method="dialog" id="action-form" class="form">
