@@ -1,6 +1,6 @@
 # Catatan Deploy Ulang Deployment Publik
 
-Untuk pengelola <https://saksi.nafhanhs.my.id>. Versi RBAC (branch `feat/rbac-perkara`, setelah di-merge ke `main`) **mengubah ABI**, jadi kontrak harus di-deploy ulang dan `config.js` dibuat ulang. Data bukti di kontrak lama tidak ikut pindah.
+Untuk pengelola <https://saksi.nafhanhs.my.id>. Versi RBAC (PR #4, branch `feat/rbac-perkara`, sudah di-merge ke `main`) **mengubah ABI**, jadi kontrak harus di-deploy ulang dan `config.js` dibuat ulang. Data bukti di kontrak lama tidak ikut pindah.
 
 Dokumen ini hanya berisi langkah. Deployment publik tidak diubah oleh siapa pun selain pengelolanya.
 
@@ -40,7 +40,7 @@ Di mesin yang menjalankan node dan server deployment publik:
 
 ```bash
 cd saksi-contracts
-git switch main && git pull               # setelah PR feat/rbac-perkara di-merge
+git switch main && git pull               # main sudah berisi PR #4 (RBAC) dan PR #5 (UX frontend)
 git submodule update --init --recursive
 forge build
 forge test                                # harus lulus semua
@@ -62,7 +62,11 @@ grep -n "publicMode" frontend/config.js          # publicMode: true
 grep -n 'key: "admin"' frontend/config.js        # baris Admin tanpa privateKey
 ```
 
-Lalu salin seluruh isi `frontend/` (termasuk `config.js` baru dan `vendor/`) ke server web deployment publik, seperti saat deploy 23 Nov.
+Lalu salin seluruh isi `frontend/` (termasuk `config.js` baru dan `vendor/`) ke server web deployment publik, seperti saat deploy 23 Nov. Di browser, panel Admin harus menampilkan keterangan mode publik, dengan formulirnya tersembunyi di balik **Lihat formulir Admin (nonaktif di mode publik)**.
+
+### Pembaruan frontend PR #5 (tanpa deploy ulang kontrak)
+
+PR #5 hanya mengubah `frontend/app.js`, `index.html`, dan `style.css` (hasil aksi di dekat tombol, dialog **Tambah anggota perkara** dari **Serahkan**, kolom **Rantai kustodi**). Kontrak, ABI, dan format `config.js` tidak berubah. Jika kontrak versi RBAC sudah di-deploy dengan `--public`, cukup `git pull` lalu salin ketiga berkas itu ke server web; `config.js` yang ada tetap dipakai. Jika belum, jalankan langkah di atas, yang sudah mencakup frontend terbaru.
 
 Catatan:
 
