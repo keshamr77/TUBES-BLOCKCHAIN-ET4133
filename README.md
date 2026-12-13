@@ -90,7 +90,7 @@ scripts/deploy.sh besu
 scripts/serve-frontend.sh     # untuk kedua pilihan
 ```
 
-Buka **http://localhost:5180** di browser Windows. Pakai `localhost`, bukan alamat IP, karena browser hanya mengizinkan perhitungan hash di alamat yang aman. Foto latar `frontend/assets/hero-timbangan.webp` tidak disertakan (gambar pihak ketiga); tanpa berkas itu halaman memakai latar gradien.
+Buka **http://localhost:5180** di browser Windows. Pakai `localhost`, bukan alamat IP, karena browser hanya mengizinkan perhitungan hash di alamat yang aman.
 
 ### Mode publik dan `scripts/admin.sh`
 
