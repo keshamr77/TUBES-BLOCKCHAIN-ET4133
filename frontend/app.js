@@ -50,6 +50,8 @@ const state = {
   selectedId: null,
   paused: false,
   busy: false,
+  busyKey: null,
+  chains: {},
   roleNames: {},
   roleHashes: {},
   accountRoles: {},
@@ -259,6 +261,100 @@ function showFatal(message) {
 }
 
 // ---------------------------------------------------------------------------
+// Umpan balik di dekat aksi: status inline, notifikasi (toast), tombol sibuk.
+// Log transaksi tetap diisi sebagai riwayat lengkap.
+// ---------------------------------------------------------------------------
+
+const TOAST_MS = { ok: 6000, "": 6000, warn: 10000, err: 10000 };
+const TOAST_MAX = 4;
+
+function toast(message, kind = "") {
+  const box = $("toasts");
+  const item = document.createElement("div");
+  item.className = `toast ${kind}`;
+  const body = document.createElement("div");
+  body.className = "toast-body";
+  body.innerHTML = message;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "toast-close";
+  close.setAttribute("aria-label", "Tutup notifikasi");
+  close.textContent = "×";
+  item.append(body, close);
+
+  let timer = null;
+  const remove = () => {
+    clearTimeout(timer);
+    const hadFocus = item.contains(document.activeElement);
+    item.remove();
+    if (hadFocus) {
+      const next = box.querySelector(".toast-close");
+      if (next) next.focus();
+    }
+  };
+  // Hitung mundur berhenti selama toast disorot atau difokus, supaya sempat dibaca.
+  const start = () => {
+    clearTimeout(timer);
+    timer = setTimeout(remove, TOAST_MS[kind] ?? 6000);
+  };
+  const stop = () => clearTimeout(timer);
+  close.addEventListener("click", remove);
+  item.addEventListener("keydown", (event) => { if (event.key === "Escape") remove(); });
+  item.addEventListener("mouseenter", stop);
+  item.addEventListener("mouseleave", () => { if (!item.contains(document.activeElement)) start(); });
+  item.addEventListener("focusin", stop);
+  item.addEventListener("focusout", (event) => { if (!item.contains(event.relatedTarget)) start(); });
+
+  box.append(item);
+  while (box.children.length > TOAST_MAX) box.firstElementChild.remove();
+  start();
+}
+
+// Tampilkan pesan di elemen status dekat formulir; tanpa elemen, pakai toast.
+function notify(target, message, kind = "") {
+  if (!target) {
+    toast(message, kind);
+    return;
+  }
+  target.className = `${target.dataset.base || "action-status"} ${kind}`.trim();
+  target.innerHTML = message;
+  target.hidden = false;
+}
+
+function findActionButton(key) {
+  return key ? document.querySelector(`[data-action-key="${CSS.escape(key)}"]`) : null;
+}
+
+// Tombol di tabel dibuat ulang setiap refresh; cari padanannya lewat data-action-key.
+function liveButton(button) {
+  if (button && !button.isConnected) return findActionButton(button.dataset.actionKey) || button;
+  return button;
+}
+
+function setBusy(button, busy) {
+  if (!button) return;
+  if (busy) {
+    if (button.dataset.label !== undefined) return;
+    button.dataset.label = button.textContent;
+    button.dataset.wasDisabled = button.disabled ? "1" : "";
+    button.textContent = "Mengirim…";
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    return;
+  }
+  if (button.dataset.label === undefined) return;
+  button.textContent = button.dataset.label;
+  button.disabled = button.dataset.wasDisabled === "1";
+  button.removeAttribute("aria-busy");
+  delete button.dataset.label;
+  delete button.dataset.wasDisabled;
+}
+
+function capitalize(text) {
+  return text ? text[0].toUpperCase() + text.slice(1) : text;
+}
+
+// ---------------------------------------------------------------------------
 // Terjemahan error kontrak
 // ---------------------------------------------------------------------------
 
@@ -366,25 +462,37 @@ async function submitTx(call, contract, nonce) {
   }
 }
 
-// onReceipt (opsional) membaca event dari receipt dan mengembalikan { message, kind }
-// untuk menggantikan pesan sukses standar.
-async function sendTx(description, call, onReceipt) {
-  if (state.busy) {
-    const message = "Tunggu transaksi sebelumnya selesai.";
-    log(message, "err");
+// Opsi (semuanya opsional):
+//   button    tombol pemicu; selama transaksi dinonaktifkan, berlabel "Mengirim…", aria-busy.
+//   status    elemen status di dekat formulir; tanpa ini hasilnya tampil sebagai toast.
+//   success   (receipt) => teks hasil, misalnya "Bukti #3 terdaftar"; nomor blok ditambahkan otomatis.
+//   extra     (receipt) => kalimat tambahan setelah pesan berhasil.
+//   onReceipt (receipt) => { message, kind } untuk menggantikan pesan sukses standar.
+async function sendTx(description, call, opts = {}) {
+  const { onReceipt, status, success, extra } = opts;
+  const button = liveButton(opts.button);
+  const blocked = (message) => {
+    log(`✖ ${message}`, "err");
+    notify(status, `✖ ${message}`, "err");
     return { ok: false, message };
-  }
+  };
+  if (state.busy) return blocked("Tunggu transaksi sebelumnya selesai.");
   const acc = currentAccount();
   const wallet = state.wallets[acc.key];
   if (!wallet) {
-    const message = `Akun <strong>${esc(acc.label)}</strong> tidak punya kunci di halaman ini (mode publik). ` +
-      "Aksi Admin hanya lewat <code>scripts/admin.sh</code>.";
-    log(`✖ ${message}`, "err");
-    return { ok: false, message };
+    return blocked(`Akun <strong>${esc(acc.label)}</strong> tidak punya kunci di halaman ini (mode publik). ` +
+      "Aksi Admin hanya lewat <code>scripts/admin.sh</code>.");
   }
   state.busy = true;
+  state.busyKey = button ? button.dataset.actionKey || null : null;
+  const hadFocus = Boolean(button) && document.activeElement === button;
+  setBusy(button, true);
   document.body.style.cursor = "progress";
   log(`<strong>${esc(acc.label)}</strong>: ${esc(description)}…`);
+  if (status) notify(status, `Mengirim transaksi: ${esc(description)}…`, "pending");
+
+  let result;
+  let shown;
   try {
     const contract = state.reader.connect(wallet);
     // Raw RPC call bypasses ethers' short-lived request cache, which can return a stale
@@ -394,19 +502,38 @@ async function sendTx(description, call, onReceipt) {
     log(`Transaksi dikirim <code>${short(tx.hash)}</code>, menunggu blok…`);
     const receipt = await tx.wait();
     const custom = onReceipt ? onReceipt(receipt) : null;
-    if (custom) log(custom.message, custom.kind);
-    else log(`✔ ${esc(description)} berhasil (blok ${receipt.blockNumber} · <code>${short(receipt.hash)}</code>).`, "ok");
-    return { ok: true, blockNumber: receipt.blockNumber, receipt };
+    if (custom) {
+      log(custom.message, custom.kind);
+      shown = custom;
+    } else {
+      log(`✔ ${esc(description)} berhasil (blok ${receipt.blockNumber} · <code>${short(receipt.hash)}</code>).`, "ok");
+      const text = success ? success(receipt) : `${capitalize(esc(description))} berhasil`;
+      const more = extra ? extra(receipt) : "";
+      shown = { kind: "ok", message: `✔ ${text} (blok ${receipt.blockNumber}).${more ? ` ${more}` : ""}` };
+    }
+    result = { ok: true, blockNumber: receipt.blockNumber, receipt };
   } catch (err) {
+    // Penolakan kontrak adalah hasil yang diharapkan dalam demo, bukan error halaman.
+    if (decodeRevert(err)) console.debug(err);
+    else console.error(err);
     const message = explainError(err);
     log(`✖ ${message}`, "err");
-    console.error(err);
-    return { ok: false, message };
-  } finally {
-    state.busy = false;
-    document.body.style.cursor = "";
-    await refresh();
+    shown = { kind: "err", message: `✖ ${message}` };
+    result = { ok: false, message };
   }
+
+  state.busy = false;
+  state.busyKey = null;
+  document.body.style.cursor = "";
+  const target = liveButton(button);
+  setBusy(target, false);
+  if (target && hadFocus && target.isConnected && (!document.activeElement || document.activeElement === document.body)) {
+    target.focus();
+  }
+  // Hasil ditampilkan setelah refresh, karena refresh bisa mereset panel status (misalnya saat jeda berubah).
+  await refresh();
+  notify(status, shown.message, shown.kind);
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -414,8 +541,15 @@ async function sendTx(description, call, onReceipt) {
 // ---------------------------------------------------------------------------
 
 let dialogResolve = null;
+// Tombol tabel yang membuka dialog bisa sudah dibuat ulang saat dialog ditutup; fokus
+// dikembalikan ke padanannya (atau ke tombol Riwayat di baris yang sama).
+let dialogReturnKey = null;
 
 function openDialog({ title, desc, fields, submitLabel }) {
+  if (!$("action-dialog").open) {
+    const active = document.activeElement;
+    dialogReturnKey = active && active.dataset ? active.dataset.actionKey || null : null;
+  }
   $("action-title").textContent = title;
   $("action-desc").innerHTML = desc || "";
   $("action-submit").textContent = submitLabel || "Kirim";
@@ -473,6 +607,7 @@ $("action-form").addEventListener("submit", async (event) => {
     }
   } catch (err) {
     log(`✖ ${esc(err.message)}`, "err");
+    toast(`✖ ${esc(err.message)}`, "err");
     $("action-dialog").close();
     if (resolve) resolve(null);
     return;
@@ -487,7 +622,19 @@ $("action-dialog").addEventListener("close", () => {
     dialogResolve(null);
     dialogResolve = null;
   }
+  // Setelah browser mengembalikan fokus: jika tombol asalnya sudah hilang, pakai padanannya.
+  setTimeout(() => {
+    if ($("action-dialog").open || !dialogReturnKey) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    focusActionKey(dialogReturnKey);
+  }, 0);
 });
+
+function focusActionKey(key) {
+  const target = findActionButton(key) || findActionButton(`${key.split(":")[0]}:Riwayat`);
+  if (target) target.focus();
+}
 
 // ---------------------------------------------------------------------------
 // Aksi bukti
@@ -503,33 +650,121 @@ function accountOption(a) {
   return { value: a.address, label: `${a.label} (${short(a.address)})` };
 }
 
-async function actionInitiate(e) {
+// Aturan kontrak assignToCase: Admin, atau Penyidik yang sudah menjadi anggota perkara.
+const ASSIGN_RULE = "Yang bisa menambah anggota perkara hanya <strong>Admin</strong>, " +
+  "atau <strong>Penyidik</strong> yang sudah menjadi anggota perkara itu.";
+
+function canAssignMembers(isMember) {
+  const me = currentAddress();
+  return Boolean(state.wallets[state.current]) && (isAdminSession() || (hasRoleLabel(me, "Penyidik") && isMember));
+}
+
+// Akun uji yang belum menjadi anggota perkara (Admin tidak pernah jadi anggota).
+// Akun tanpa peran tetap ditampilkan agar penolakan kontrak bisa didemokan.
+function memberCandidates(memberAddresses) {
+  const set = new Set(memberAddresses.map((a) => a.toLowerCase()));
+  return cfg.accounts.filter((a) => a.key !== "admin" && !set.has(a.address.toLowerCase()));
+}
+
+function candidateLabel(a) {
+  return `${a.label}${isPersonnelLocal(a.address) ? "" : " — tanpa peran"}`;
+}
+
+function freshEvidence(e) {
+  return state.evidence.find((x) => x.id === e.id) || e;
+}
+
+const ADD_MEMBER_OPTION = "__tambah-anggota__";
+
+async function addMemberFlow(e, candidates, button, intro) {
+  if (candidates.length === 0) {
+    toast("Semua akun uji sudah menjadi anggota perkara ini.", "warn");
+    return false;
+  }
+  const v = await openDialog({
+    title: "Tambah anggota perkara",
+    desc: `${intro ? `${intro} ` : ""}Bukti hanya bisa diserahkan ke anggota perkara ${caseLabel(e.caseRef)}. ` +
+      "Setelah anggota ditambahkan, dialog serah-terima langsung terbuka.",
+    submitLabel: "Tambah ke perkara",
+    fields: [{
+      name: "account",
+      label: "Personel yang ditambahkan",
+      type: "select",
+      options: candidates.map((a) => ({ value: a.address, label: candidateLabel(a) })),
+    }],
+  });
+  if (!v) return false;
+  const result = await sendTx(
+    `menambahkan ${labelOf(v.account)} ke perkara bukti #${e.id}`,
+    (c, o) => c.assignToCase(e.caseRef, v.account, o),
+    { button, success: () => `${esc(labelOf(v.account))} ditambahkan ke perkara ${caseLabel(e.caseRef)}` },
+  );
+  return result.ok;
+}
+
+async function actionInitiate(e, button) {
   const me = currentAddress().toLowerCase();
-  let members;
+  let all;
   try {
-    members = (await caseMemberAccounts(e.caseRef)).filter((a) => a.address.toLowerCase() !== me);
+    all = await caseMemberAccounts(e.caseRef);
   } catch (err) {
-    log(`✖ Gagal membaca anggota perkara: ${explainError(err)}`, "err");
+    const message = `Gagal membaca anggota perkara: ${explainError(err)}`;
+    log(`✖ ${message}`, "err");
+    toast(`✖ ${message}`, "err");
     return;
   }
+  const isMember = all.some((a) => a.address.toLowerCase() === me);
+  const members = all.filter((a) => a.address.toLowerCase() !== me);
+  const canAdd = canAssignMembers(isMember);
+  const candidates = memberCandidates(all.map((a) => a.address));
+
   if (members.length === 0) {
-    log(`✖ Belum ada anggota lain di perkara ${caseLabel(e.caseRef)}. Tambahkan anggota dulu lewat detail bukti (tombol <strong>Riwayat</strong>).`, "err");
+    if (!canAdd) {
+      const message = `Bukti #${e.id} belum bisa diserahkan: belum ada anggota lain di perkara ${caseLabel(e.caseRef)}. ` +
+        `${ASSIGN_RULE} Ganti ke peran itu untuk menambahkan penerima.`;
+      log(`✖ ${message}`, "err");
+      toast(`✖ ${message}`, "err");
+      return;
+    }
+    const added = await addMemberFlow(e, candidates, button, "Perkara ini belum punya anggota lain yang bisa menerima bukti.");
+    if (added) await actionInitiate(freshEvidence(e), findActionButton(`${e.id}:Serahkan`) || button);
     return;
+  }
+
+  const options = members.map(accountOption);
+  let desc = "Bukti baru berpindah setelah penerima mengonfirmasi dengan berkas yang sama. " +
+    `Daftar penerima hanya berisi <strong>anggota perkara</strong> ${caseLabel(e.caseRef)}.`;
+  const outside = candidates.filter((a) => isPersonnelLocal(a.address));
+  if (outside.length) {
+    if (canAdd) {
+      options.push({ value: ADD_MEMBER_OPTION, label: "+ Tambah anggota perkara lain…" });
+    } else {
+      desc += `<br><br>${outside.map((a) => `<strong>${esc(a.label)}</strong>`).join(", ")} belum menjadi anggota perkara. ${ASSIGN_RULE}`;
+    }
   }
   const v = await openDialog({
     title: `Serahkan bukti #${e.id}`,
-    desc: "Bukti baru berpindah setelah penerima mengonfirmasi dengan berkas yang sama. " +
-      `Daftar penerima hanya berisi <strong>anggota perkara</strong> ${caseLabel(e.caseRef)}.`,
+    desc,
     submitLabel: "Mulai serah-terima",
     fields: [
-      { name: "to", label: "Penerima (anggota perkara)", type: "select", options: members.map(accountOption) },
+      { name: "to", label: "Penerima (anggota perkara)", type: "select", options },
       { name: "note", label: "Catatan (alasan, lokasi, nomor berita acara)", maxlength: 256, placeholder: "Dikirim ke lab forensik" },
     ],
   });
-  if (v) await sendTx(`menyerahkan bukti #${e.id} ke ${labelOf(v.to)}`, (c, o) => c.initiateTransfer(e.id, v.to, v.note, o));
+  if (!v) return;
+  if (v.to === ADD_MEMBER_OPTION) {
+    const added = await addMemberFlow(e, candidates, button);
+    if (added) await actionInitiate(freshEvidence(e), findActionButton(`${e.id}:Serahkan`) || button);
+    return;
+  }
+  await sendTx(
+    `menyerahkan bukti #${e.id} ke ${labelOf(v.to)}`,
+    (c, o) => c.initiateTransfer(e.id, v.to, v.note, o),
+    { button, success: () => `Bukti #${e.id} diserahkan ke ${esc(labelOf(v.to))}; menunggu konfirmasi penerima` },
+  );
 }
 
-async function actionAccept(e) {
+async function actionAccept(e, button) {
   const v = await openDialog({
     title: `Terima bukti #${e.id}`,
     desc: "Unggah berkas yang Anda terima. Hash-nya dihitung di browser dan dicocokkan oleh smart contract. " +
@@ -558,45 +793,64 @@ async function actionAccept(e) {
       fields: [],
     });
     if (!confirmed) {
-      log(`Penerimaan bukti #${e.id} dibatalkan sebelum dikirim. Tidak ada yang tercatat di blockchain.`);
+      const message = `Penerimaan bukti #${e.id} dibatalkan sebelum dikirim. Tidak ada yang tercatat di blockchain.`;
+      log(message);
+      toast(message);
       return;
     }
   }
 
-  await sendTx(`menerima bukti #${e.id}`, (c, o) => c.acceptTransfer(e.id, v.fileHash, o), (receipt) => {
-    const ev = findEvent(receipt, "DiscrepancyRecorded");
-    if (!ev) return null;
-    return {
-      kind: "warn",
-      message: `⚠ <strong>Hash tidak cocok, tercatat di blok ${receipt.blockNumber}</strong> (tx <code>${short(receipt.hash)}</code>). ` +
-        `Terdaftar <code>${shortHash(ev.args.expected)}</code>, diserahkan <code>${shortHash(ev.args.provided)}</code>. ` +
-        `Bukti #${e.id} tetap dipegang ${esc(labelOf(e.holder))}; serah-terima dibatalkan.`,
-    };
+  await sendTx(`menerima bukti #${e.id}`, (c, o) => c.acceptTransfer(e.id, v.fileHash, o), {
+    button,
+    success: () => `Bukti #${e.id} diterima ${esc(currentAccount().label)}; hash berkas cocok`,
+    onReceipt: (receipt) => {
+      const ev = findEvent(receipt, "DiscrepancyRecorded");
+      if (!ev) return null;
+      return {
+        kind: "warn",
+        message: `⚠ <strong>Hash tidak cocok, tercatat di blok ${receipt.blockNumber}</strong> (tx <code>${short(receipt.hash)}</code>). ` +
+          `Terdaftar <code>${shortHash(ev.args.expected)}</code>, diserahkan <code>${shortHash(ev.args.provided)}</code>. ` +
+          `Bukti #${e.id} tetap dipegang ${esc(labelOf(e.holder))}; serah-terima dibatalkan.`,
+      };
+    },
   });
 }
 
-async function actionReject(e) {
+async function actionReject(e, button) {
   const v = await openDialog({
     title: `Tolak bukti #${e.id}`,
     desc: "Bukti tetap dipegang pengirim. Alasan penolakan tercatat permanen di riwayat.",
     submitLabel: "Tolak",
     fields: [{ name: "note", label: "Alasan penolakan", maxlength: 256, placeholder: "Segel kemasan rusak", required: true }],
   });
-  if (v) await sendTx(`menolak bukti #${e.id}`, (c, o) => c.rejectTransfer(e.id, v.note, o));
+  if (v) {
+    await sendTx(`menolak bukti #${e.id}`, (c, o) => c.rejectTransfer(e.id, v.note, o), {
+      button,
+      success: () => `Bukti #${e.id} ditolak; tetap dipegang ${esc(labelOf(e.holder))}`,
+    });
+  }
 }
 
-async function actionCancel(e) {
-  await sendTx(`membatalkan serah-terima bukti #${e.id}`, (c, o) => c.cancelTransfer(e.id, o));
+async function actionCancel(e, button) {
+  await sendTx(`membatalkan serah-terima bukti #${e.id}`, (c, o) => c.cancelTransfer(e.id, o), {
+    button,
+    success: () => `Serah-terima bukti #${e.id} dibatalkan; bukti tetap dipegang ${esc(labelOf(e.holder))}`,
+  });
 }
 
-async function actionClose(e) {
+async function actionClose(e, button) {
   const v = await openDialog({
     title: `Tutup bukti #${e.id}`,
     desc: "Status <strong>Ditutup</strong> bersifat final (misalnya setelah putusan berkekuatan hukum tetap). Bukti tidak bisa diserahkan lagi.",
     submitLabel: "Tutup bukti",
     fields: [{ name: "note", label: "Catatan penutupan", maxlength: 256, placeholder: "Perkara telah berkekuatan hukum tetap" }],
   });
-  if (v) await sendTx(`menutup bukti #${e.id}`, (c, o) => c.closeEvidence(e.id, v.note, o));
+  if (v) {
+    await sendTx(`menutup bukti #${e.id}`, (c, o) => c.closeEvidence(e.id, v.note, o), {
+      button,
+      success: () => `Bukti #${e.id} ditutup`,
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -678,18 +932,156 @@ function actionButtons(e) {
   return buttons;
 }
 
+// ---------------------------------------------------------------------------
+// Rantai kustodi per bukti (kolom tabel Daftar bukti)
+// ---------------------------------------------------------------------------
+
+const STATIONS = ["Penyidik", "Gudang Bukti", "Lab Forensik", "Jaksa", "Pengadilan"];
+
+// Stasiun = peran instansi akun. Peran dari config.js dipakai lebih dulu supaya akun yang
+// perannya sudah dicabut tetap tercatat di stasiun lamanya.
+function stationOf(addr) {
+  if (!addr || addr === ethers.ZeroAddress) return null;
+  const acc = accountByAddress(addr);
+  if (acc && STATIONS.includes(acc.role)) return acc.role;
+  return rolesOf(addr).find((r) => STATIONS.includes(r)) || null;
+}
+
+function stationName(addr) {
+  return stationOf(addr) || labelOf(addr);
+}
+
+// Urutan pemegang dari riwayat on-chain (getHistory). Riwayat pemulihan Admin tidak menyimpan
+// alamat tujuan, jadi tujuan pemulihan ke-k diambil dari event CustodyReassigned ke-k
+// (reassignTargets). Bila event itu belum terbaca dan itu pemulihan terakhir, tujuannya adalah
+// pemegang saat ini.
+function custodyPath(history, reassignTargets, holder) {
+  const path = [];
+  const failed = [];
+  let k = 0;
+  for (const r of history) {
+    const action = Number(r.action);
+    if (action === 0 || action === 2) {
+      path.push({ addr: r.actor, viaAdmin: false });
+    } else if (action === A_REASSIGNED) {
+      path.push({ addr: reassignTargets[k] || null, viaAdmin: true });
+      k += 1;
+    } else if (action === A_DISCREPANCY) {
+      failed.push(r.actor);
+    }
+  }
+  const last = path[path.length - 1];
+  if (last && !last.addr) last.addr = holder;
+  return { path, failed, complete: path.every((p) => p.addr) };
+}
+
+// Riwayat hanya dibaca ulang jika historyLength berubah sejak pembacaan terakhir
+// (atau jika tujuan pemulihan Admin belum bisa dipastikan pada pembacaan sebelumnya).
+async function updateChains(list) {
+  await Promise.all(list.map(async (e) => {
+    const cached = state.chains[e.id];
+    if (cached && cached.length === e.historyLength) return;
+    try {
+      const history = await state.reader.getHistory(e.id);
+      const needsMeta = history.some((r) => Number(r.action) === A_REASSIGNED);
+      const targets = needsMeta
+        ? (await historyMeta(e.id)).filter((m) => m.name === "CustodyReassigned").map((m) => m.to)
+        : [];
+      const chain = custodyPath(history, targets, e.holder);
+      state.chains[e.id] = { length: chain.complete ? history.length : -1, ...chain };
+    } catch (err) {
+      console.error(err);
+    }
+  }));
+}
+
+function chainCell(e) {
+  const chain = state.chains[e.id];
+  if (!chain) return `<span>${esc(labelOf(e.holder))}</span>`;
+  const closed = e.status === S_CLOSED;
+  const current = stationName(e.holder);
+  const pendingAddr = e.status === S_IN_TRANSFER ? e.pendingRecipient : null;
+  const pending = pendingAddr ? stationName(pendingAddr) : null;
+  const steps = chain.path.map((p) => ({ name: p.addr ? stationName(p.addr) : "tidak diketahui", viaAdmin: p.viaAdmin }));
+  const held = new Set(steps.map((s) => s.name));
+  const viaAdmin = new Set(steps.filter((s) => s.viaAdmin).map((s) => s.name));
+  const lastViaAdmin = steps.length > 0 && steps[steps.length - 1].viaAdmin;
+  const failed = new Set(chain.failed.map(stationName).filter((n) => !held.has(n) && n !== pending));
+  // Pasangan stasiun yang benar-benar berpindah langsung; dipakai untuk mewarnai garis penghubung.
+  const links = new Set();
+  for (let i = 1; i < steps.length; i++) {
+    links.add(`${steps[i - 1].name}|${steps[i].name}`);
+    links.add(`${steps[i].name}|${steps[i - 1].name}`);
+  }
+
+  const names = [...STATIONS];
+  for (const extra of [current, pending, ...held, ...failed]) {
+    if (extra && !names.includes(extra)) names.push(extra);
+  }
+  const items = names.map((name, i) => {
+    const cls = [];
+    const notes = [];
+    if (name === current) {
+      cls.push("current");
+      notes.push(closed ? "ditutup" : "memegang");
+      if (closed) cls.push("closed");
+    } else if (name === pending) {
+      cls.push("pending");
+      notes.push("menunggu konfirmasi");
+    } else if (held.has(name)) {
+      cls.push("held");
+    } else if (failed.has(name)) {
+      cls.push("failed");
+      notes.push("hash tidak cocok");
+    }
+    if (viaAdmin.has(name)) {
+      cls.push("admin");
+      notes.push("dipulihkan Admin");
+    }
+    if (i < names.length - 1 && links.has(`${name}|${names[i + 1]}`)) cls.push("linked");
+    const note = notes.length ? `<span class="chain-note">${notes.join(" · ")}</span>` : "";
+    return `<li class="${cls.join(" ")}"><span class="chain-mark"></span><span class="chain-name">${esc(name)}${note}</span></li>`;
+  });
+
+  // Jalur ditulis lengkap jika tidak lurus (mundur, melompat balik, atau lewat pemulihan Admin).
+  const order = steps.map((s) => STATIONS.indexOf(s.name));
+  const straight = order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1])) && !steps.some((s) => s.viaAdmin);
+  const pathText = steps.map((s) => esc(s.name) + (s.viaAdmin ? " (Admin)" : "")).join(" → ");
+  const pathLine = straight ? "" : `<p class="chain-path" aria-hidden="true">Jalur: ${pathText}</p>`;
+
+  const before = [];
+  for (const s of steps.slice(0, -1)) if (before[before.length - 1] !== s.name) before.push(s.name);
+  let sr = `${closed ? "Ditutup, terakhir dipegang" : "Dipegang"} ${current}${lastViaAdmin ? " (dipulihkan Admin)" : ""}`;
+  sr += before.length ? `; sebelumnya ${before.join(", lalu ")}.` : "; belum pernah berpindah.";
+  if (pending) sr += ` Menunggu konfirmasi ${pending}.`;
+  if (failed.size) sr += ` Serah-terima ke ${[...failed].join(", ")} gagal karena hash tidak cocok.`;
+
+  return `<div class="chain"><span class="sr-only">${esc(sr)}</span>` +
+    `<ol class="chain-list" aria-hidden="true">${items.join("")}</ol>${pathLine}</div>`;
+}
+
 function renderEvidence() {
   const body = $("evidence-body");
+  const active = document.activeElement;
+  const focusedKey = active && body.contains(active) ? active.dataset.actionKey || null : null;
   body.innerHTML = "";
   if (state.evidence.length === 0) {
     body.innerHTML = '<tr><td colspan="6" class="empty">Belum ada bukti. Daftarkan bukti pertama sebagai Penyidik.</td></tr>';
     return;
   }
+  const makeButton = (e, label, cls, onClick) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `btn btn-small ${cls}`.trim();
+    b.textContent = label;
+    b.dataset.actionKey = `${e.id}:${label}`;
+    b.addEventListener("click", () => onClick(b));
+    return b;
+  };
   for (const e of state.evidence) {
     const tr = document.createElement("tr");
     if (e.id === state.selectedId) tr.className = "selected";
     const statusIdx = Number(e.status);
-    const pending = e.status === S_IN_TRANSFER ? `<br><span class="hint">→ ${esc(labelOf(e.pendingRecipient))}</span>` : "";
     const flag = e.discrepancyCount > 0n
       ? `<br><span class="badge badge-err flag" title="Pernah diserahkan dengan berkas yang hash-nya berbeda">⚠ ${e.discrepancyCount}× hash tidak cocok</span>`
       : "";
@@ -697,39 +1089,34 @@ function renderEvidence() {
     tr.innerHTML = `<td data-label="#">${e.id}</td>` +
       `<td data-label="Nomor perkara"><span>${caseCell(e)}</span></td>` +
       `<td data-label="Deskripsi"><span>${descriptionCell(e)}</span></td>` +
-      `<td data-label="Pemegang">${esc(labelOf(e.holder))}</td>` +
-      `<td data-label="Status"><span><span class="badge ${STATUS_CLASS[statusIdx]}">${STATUS[statusIdx]}</span>${pending}${flag}</span></td>` +
+      `<td data-label="Rantai kustodi">${chainCell(e)}</td>` +
+      `<td data-label="Status"><span><span class="badge ${STATUS_CLASS[statusIdx]}">${STATUS[statusIdx]}</span>${flag}</span></td>` +
       `<td data-label="Aksi"></td>`;
     const cell = tr.lastElementChild;
     const wrap = document.createElement("div");
     wrap.className = "actions";
     for (const [label, handler, cls, disabled, title] of actionButtons(e)) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = `btn btn-small ${cls}`;
-      b.textContent = label;
+      const b = makeButton(e, label, cls, (btn) => handler(e, btn));
       if (disabled) b.disabled = true;
       if (title) b.title = title;
-      b.addEventListener("click", () => handler(e));
       wrap.append(b);
     }
-    const detail = document.createElement("button");
-    detail.type = "button";
-    detail.className = "btn btn-small";
-    detail.textContent = "Riwayat";
-    detail.addEventListener("click", () => {
+    wrap.append(makeButton(e, "Riwayat", "", () => {
       if (state.selectedId !== e.id) {
         $("verify-result").innerHTML = "";
         $("case-check-result").innerHTML = "";
+        $("member-add-status").hidden = true;
       }
       state.selectedId = e.id;
       renderEvidence();
       renderDetail();
-    });
-    wrap.append(detail);
+    }));
     cell.append(wrap);
     body.append(tr);
   }
+  // Transaksi yang sedang berjalan tetap terlihat walau tabel dibuat ulang (misalnya ganti peran).
+  if (state.busy && state.busyKey) setBusy(findActionButton(state.busyKey), true);
+  if (focusedKey) focusActionKey(focusedKey);
 }
 
 async function renderDetail() {
@@ -890,24 +1277,15 @@ async function renderMembers(e) {
   // Penyidik anggota perkara (atau Admin) bisa menambah anggota dari sini.
   const me = currentAddress();
   const isMember = members.current.some((a) => a.toLowerCase() === me.toLowerCase());
-  const canAdd = Boolean(state.wallets[state.current]) && (isAdminSession() || (hasRoleLabel(me, "Penyidik") && isMember));
-  const memberSet = new Set(members.current.map((a) => a.toLowerCase()));
-  const candidates = cfg.accounts.filter((a) => a.key !== "admin" && !memberSet.has(a.address.toLowerCase()));
+  const canAdd = canAssignMembers(isMember);
+  const candidates = memberCandidates(members.current);
   const form = $("member-add");
   const select = $("member-add-select");
-  const previous = select.value;
   form.hidden = !canAdd || candidates.length === 0;
-  select.innerHTML = "";
-  for (const a of candidates) {
-    const o = document.createElement("option");
-    o.value = a.address;
-    o.textContent = `${a.label}${isPersonnelLocal(a.address) ? "" : " — tanpa peran"}`;
-    select.append(o);
-  }
-  if (candidates.some((a) => a.address === previous)) select.value = previous;
+  fillSelect(select, candidates.map((a) => ({ value: a.address, label: candidateLabel(a) })));
   $("member-add-hint").innerHTML = canAdd
     ? (candidates.length ? "Anda bisa menambah personel ke perkara ini." : "Semua akun uji sudah menjadi anggota.")
-    : "Hanya <strong>Penyidik anggota perkara</strong> atau <strong>Admin</strong> yang bisa menambah anggota.";
+    : ASSIGN_RULE;
 }
 
 // ---------------------------------------------------------------------------
@@ -979,8 +1357,12 @@ async function refresh() {
     $("system-status").textContent = paused ? "Dijeda" : "Aktif";
     $("system-status").className = `badge ${paused ? "badge-warn" : "badge-ok"}`;
     const ids = Array.from({ length: Number(count) }, (_, i) => i + 1);
-    const items = await Promise.all(ids.map((id) => state.reader.getEvidence(id)));
+    const [items, lengths] = await Promise.all([
+      Promise.all(ids.map((id) => state.reader.getEvidence(id))),
+      Promise.all(ids.map((id) => state.reader.historyLength(id))),
+    ]);
     state.evidence = items.map((e, i) => ({
+      historyLength: Number(lengths[i]),
       id: ids[i],
       caseRef: e.caseRef,
       metadataHash: e.metadataHash,
@@ -991,6 +1373,7 @@ async function refresh() {
       registeredAt: e.registeredAt,
       discrepancyCount: e.discrepancyCount,
     })).reverse();
+    await updateChains(state.evidence);
     renderRoles();
     renderEvidence();
     renderAdminPanel();
@@ -1105,15 +1488,25 @@ async function loadLogHistory() {
 // Admin
 // ---------------------------------------------------------------------------
 
-async function adminAction(description, call, successText) {
-  const result = await sendTx(description, call);
-  const box = $("admin-result");
-  box.className = `admin-result ${result.ok ? "ok" : "err"}`;
-  box.innerHTML = result.ok
-    ? `✔ ${successText} (blok ${result.blockNumber} · tx <code>${short(result.receipt.hash)}</code>).`
-    : `✖ ${result.message}`;
-  box.hidden = false;
-  return result;
+function adminAction(description, call, successText, button) {
+  return sendTx(description, call, { button, status: $("admin-result"), success: () => successText });
+}
+
+function isPublicMode() {
+  return Boolean(cfg.publicMode) || !cfg.accounts.some((a) => a.key === "admin" && a.privateKey);
+}
+
+// Mode publik: formulir Admin tidak bisa dipakai, jadi disembunyikan di balik <details>.
+function setupAdminPublicMode() {
+  if (!isPublicMode()) return;
+  $("admin-intro").hidden = true;
+  const grid = document.querySelector("#admin .admin-grid");
+  const details = document.createElement("details");
+  details.className = "admin-details";
+  const summary = document.createElement("summary");
+  summary.textContent = "Lihat formulir Admin (nonaktif di mode publik)";
+  grid.before(details);
+  details.append(summary, grid);
 }
 
 function fillSelect(select, options) {
@@ -1132,7 +1525,7 @@ function fillSelect(select, options) {
 }
 
 function renderAdminPanel() {
-  const publicMode = Boolean(cfg.publicMode) || !cfg.accounts.some((a) => a.key === "admin" && a.privateKey);
+  const publicMode = isPublicMode();
   $("admin-public-note").hidden = !publicMode;
   for (const b of document.querySelectorAll(".admin-btn")) {
     b.disabled = publicMode;
@@ -1152,8 +1545,8 @@ function renderAdminPanel() {
 }
 
 function setupAdminForms() {
-  $("pause").addEventListener("click", () => adminAction("menjeda sistem", (c, o) => c.pause(o), "Sistem berhasil dijeda"));
-  $("unpause").addEventListener("click", () => adminAction("melanjutkan sistem", (c, o) => c.unpause(o), "Sistem aktif kembali"));
+  $("pause").addEventListener("click", () => adminAction("menjeda sistem", (c, o) => c.pause(o), "Sistem berhasil dijeda", $("pause")));
+  $("unpause").addEventListener("click", () => adminAction("melanjutkan sistem", (c, o) => c.unpause(o), "Sistem aktif kembali", $("unpause")));
 
   const roleForm = $("role-form");
   roleForm.account.addEventListener("change", renderAdminPanel);
@@ -1167,6 +1560,7 @@ function setupAdminForms() {
       `${grant ? "memberi" : "mencabut"} peran ${def.label} ${grant ? "kepada" : "dari"} ${labelOf(account)}`,
       (c, o) => (grant ? c.grantRole(hash, account, o) : c.revokeRole(hash, account, o)),
       `Peran ${def.label} ${grant ? "diberikan kepada" : "dicabut dari"} ${esc(labelOf(account))}`,
+      event.submitter,
     );
   });
 
@@ -1187,6 +1581,7 @@ function setupAdminForms() {
       `${assign ? "menambahkan" : "mencabut"} ${labelOf(account)} ${assign ? "ke" : "dari"} perkara ${caseNumber}`,
       (c, o) => (assign ? c.assignToCase(caseRef, account, o) : c.unassignFromCase(caseRef, account, o)),
       `${esc(labelOf(account))} ${assign ? "ditambahkan ke" : "dicabut dari"} perkara ${esc(caseNumber)}`,
+      event.submitter,
     );
   });
 
@@ -1198,12 +1593,14 @@ function setupAdminForms() {
     const reason = reassignForm.reason.value.trim();
     if (!id) {
       log("✖ Belum ada bukti aktif yang bisa dipulihkan.", "err");
+      notify($("admin-result"), "✖ Belum ada bukti aktif yang bisa dipulihkan.", "err");
       return;
     }
     adminAction(
       `memulihkan kustodi bukti #${id} ke ${labelOf(to)}`,
       (c, o) => c.reassignCustody(id, to, reason, o),
       `Kustodi bukti #${id} dipulihkan ke ${esc(labelOf(to))}`,
+      event.submitter,
     ).then((r) => { if (r.ok) reassignForm.reason.value = ""; });
   });
 
@@ -1215,6 +1612,11 @@ function setupAdminForms() {
     await sendTx(
       `menambahkan ${labelOf(account)} ke perkara bukti #${e.id}`,
       (c, o) => c.assignToCase(e.caseRef, account, o),
+      {
+        button: event.submitter,
+        status: $("member-add-status"),
+        success: () => `${esc(labelOf(account))} ditambahkan ke perkara ${caseLabel(e.caseRef)}`,
+      },
     );
   });
 }
@@ -1301,6 +1703,7 @@ async function init() {
   }
 
   setupAdminForms();
+  setupAdminPublicMode();
   renderRoles();
   await updateBlock();
   await refresh();
@@ -1325,11 +1728,13 @@ async function init() {
   });
   regForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const status = $("register-status");
     let hash;
     try {
       hash = await sha256File(regForm.file.files[0]);
     } catch (err) {
       log(`✖ ${esc(err.message)}`, "err");
+      notify(status, `✖ ${esc(err.message)}`, "err");
       return;
     }
     // Hanya hash yang dikirim ke rantai; teks asli disimpan di browser ini setelah berhasil.
@@ -1340,12 +1745,24 @@ async function init() {
     const result = await sendTx(
       `mendaftarkan bukti perkara ${caseNumber}`,
       (c, o) => c.registerEvidence(caseRef, metadataHash, hash, o),
+      {
+        button: event.submitter,
+        status,
+        success: (receipt) => {
+          const ev = findEvent(receipt, "EvidenceRegistered");
+          return ev ? `Bukti #${ev.args.id} terdaftar` : "Bukti terdaftar";
+        },
+        extra: (receipt) => (findEvent(receipt, "CaseMemberAssigned")
+          ? `Anda otomatis menjadi anggota pertama perkara ${esc(caseNumber)}. ` +
+            "Lanjutkan dengan <strong>Serahkan</strong> di daftar bukti; penerimanya bisa ditambahkan sebagai anggota perkara dari situ."
+          : "Lanjutkan dengan <strong>Serahkan</strong> di daftar bukti."),
+      },
     );
     if (result.ok) {
       saveLocalCase(caseNumber);
       if (findEvent(result.receipt, "CaseMemberAssigned")) {
         log(`Perkara ${esc(caseNumber)} baru: <strong>${esc(currentAccount().label)}</strong> otomatis menjadi anggota pertama. ` +
-          "Tambahkan Gudang Bukti, Lab Forensik, dan Jaksa lewat detail bukti (tombol <strong>Riwayat</strong>).", "ok");
+          "Tambahkan Gudang Bukti, Lab Forensik, dan Jaksa lewat tombol <strong>Serahkan</strong> atau detail bukti (tombol <strong>Riwayat</strong>).", "ok");
       }
       const saved = saveLocalMeta(hash, { caseNumber, description });
       log(saved
@@ -1362,14 +1779,15 @@ async function init() {
     const file = event.target.files[0];
     const out = $("verify-result");
     if (!file || !state.selectedId) return;
+    notify(out, "Menghitung hash dan mencocokkan ke smart contract…", "pending");
     try {
       const hash = await sha256File(file);
       const ok = await state.reader.verifyIntegrity(state.selectedId, hash);
-      out.innerHTML = ok
+      notify(out, ok
         ? `<span class="badge badge-ok">COCOK</span> Berkas sama persis dengan yang terdaftar.`
-        : `<span class="badge badge-err">TIDAK COCOK</span> Berkas berbeda dari yang terdaftar (hash <code>${short(hash)}</code>).`;
+        : `<span class="badge badge-err">TIDAK COCOK</span> Berkas berbeda dari yang terdaftar (hash <code>${short(hash)}</code>).`);
     } catch (err) {
-      out.innerHTML = explainError(err);
+      notify(out, `✖ ${explainError(err)}`, "err");
     }
     event.target.value = "";
   });
