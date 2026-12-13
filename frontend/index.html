@@ -6,6 +6,7 @@
   <title>SAKSI — Simulasi Serah-Terima Bukti Digital</title>
   <link rel="preload" href="vendor/fonts/playfair-display-latin-600-italic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="vendor/fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -114,7 +115,7 @@
       <div class="section-head">
         <p class="eyebrow">Area Aplikasi</p>
         <h2 class="section-title">Simulasi Serah-Terima</h2>
-        <p class="section-sub">Pilih peran, daftarkan bukti, tambahkan pihak lain ke perkara, lalu serahkan bukti Penyidik → Gudang Bukti → Lab Forensik → Jaksa. Semua aksi dikirim sebagai transaksi ke smart contract.</p>
+        <p class="section-sub">Pilih peran, daftarkan bukti, tambahkan penerima sebagai anggota perkara, lalu serahkan dan terima bukti secara berantai: Penyidik → Gudang Bukti → Lab Forensik → Jaksa. Semua aksi dikirim sebagai transaksi ke smart contract.</p>
       </div>
 
       <div class="grid">
@@ -145,6 +146,7 @@
             <div class="hash-line">SHA-256: <code id="register-hash">–</code></div>
             <button type="submit" class="btn btn-primary">Daftarkan bukti</button>
           </form>
+          <p id="register-status" class="action-status" role="status" aria-live="polite" hidden></p>
           <div class="samples">
             <span class="hint">Belum punya berkas?</span>
             <div class="row">
@@ -157,15 +159,17 @@
         <section id="bukti" class="card wide" aria-labelledby="bukti-title">
           <div class="card-head">
             <div>
-              <p class="step">Langkah 3</p>
+              <p class="step">Langkah 3–4</p>
               <h3 id="bukti-title">Daftar bukti</h3>
             </div>
             <button type="button" id="refresh" class="btn btn-small">Muat ulang</button>
           </div>
+          <p class="hint"><strong>Langkah 3:</strong> klik <strong>Serahkan</strong>. Jika penerima belum menjadi anggota perkara, halaman meminta Anda menambahkannya lebih dulu.
+            <strong>Langkah 4:</strong> ganti ke peran penerima, lalu <strong>Terima</strong> dengan berkas yang sama (atau <strong>Tolak</strong>).</p>
           <div class="table-wrap">
             <table class="evidence-table">
               <thead>
-                <tr><th>#</th><th>Nomor perkara</th><th>Deskripsi</th><th>Pemegang</th><th>Status</th><th>Aksi untuk peran Anda</th></tr>
+                <tr><th>#</th><th>Nomor perkara</th><th>Deskripsi</th><th>Rantai kustodi</th><th>Status</th><th>Aksi untuk peran Anda</th></tr>
               </thead>
               <tbody id="evidence-body">
                 <tr><td colspan="6" class="empty">Belum ada bukti.</td></tr>
@@ -196,13 +200,14 @@
                   <select id="member-add-select" aria-label="Personel yang ditambahkan ke perkara"></select>
                   <button type="submit" class="btn btn-small btn-primary">Tambah ke perkara</button>
                 </form>
+                <p id="member-add-status" class="action-status" role="status" aria-live="polite" hidden></p>
                 <p id="member-add-hint" class="hint member-hint"></p>
               </div>
               <div class="verify">
                 <label>Periksa keutuhan berkas
                   <input id="verify-file" type="file">
                 </label>
-                <div id="verify-result" class="verify-result" aria-live="polite"></div>
+                <div id="verify-result" class="verify-result" data-base="verify-result" role="status" aria-live="polite"></div>
               </div>
               <form id="case-check" class="verify case-check">
                 <label for="case-check-input">Cocokkan nomor perkara</label>
@@ -221,12 +226,12 @@
         <section id="admin" class="card wide" aria-labelledby="admin-title">
           <p class="step">Panel Admin</p>
           <h3 id="admin-title">Administrasi sistem</h3>
-          <p class="hint">Semua aksi di panel ini hanya berhasil jika peran aktif adalah <strong>Admin</strong>. Coba dengan peran lain untuk melihat penolakan.</p>
+          <p id="admin-intro" class="hint">Semua aksi di panel ini hanya berhasil jika peran aktif adalah <strong>Admin</strong>. Coba dengan peran lain untuk melihat penolakan.</p>
           <p id="admin-public-note" class="admin-result public-note" hidden>
             Mode publik: kunci Admin tidak dimuat di halaman ini, jadi tombol Admin dinonaktifkan.
             Aksi Admin hanya lewat skrip <code>scripts/admin.sh</code> oleh pengelola deployment.
           </p>
-          <p id="admin-result" class="admin-result" role="status" hidden></p>
+          <p id="admin-result" class="admin-result" data-base="admin-result" role="status" aria-live="polite" hidden></p>
           <div class="admin-grid">
             <div class="admin-block">
               <h4>Jeda darurat</h4>
@@ -303,6 +308,9 @@
 
   <!-- Diisi saat "Cetak laporan kustodi"; hanya tampil saat mencetak -->
   <article id="print-area" class="print-area" aria-hidden="true"></article>
+
+  <!-- Notifikasi hasil aksi dari tombol di tabel dan dialog -->
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 
   <dialog id="action-dialog">
     <form method="dialog" id="action-form" class="form">
